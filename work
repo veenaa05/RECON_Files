@@ -14,7 +14,7 @@ def _fetch_raw_data(document_id: str, column_names: list[str]) -> list[dict]:
 
     db = SessionLocal()
 
-    try:
+    try: 
         result = db.execute(
             query,
             {
