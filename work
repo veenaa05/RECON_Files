@@ -1,0 +1,19 @@
+understand the above meeting transcript and understand the requirements and pls explain me.
+
+Please find below function to get raw transaction data as required.
+
+fn_get_raw_data
+
+SELECT *
+
+FROM fn_get_raw_data(
+
+    '4dd49f09-8da4-4f23-8773-772d1a62d246',
+
+    '["MID","Date","Amount","Txn_ID"]'::jsonb
+
+);
+
+this will be my two input document id and list of column name and expect output.
+from document id and list of column i'll get 5 records from excel.
+
