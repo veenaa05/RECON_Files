@@ -1,1 +1,15 @@
-
+SUPPORTED_OPERATIONS = {
+    "column",
+    "literal",
+    "split",
+    "substring",
+    "regex_extract",
+    "concat",
+    "trim",
+    "upper",
+    "lower",
+    "replace",
+    "arithmetic",
+    "coalesce",
+    "date_combine",
+}
