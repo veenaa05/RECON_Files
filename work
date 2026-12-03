@@ -1,1 +1,68 @@
 
+def _fetch_raw_data(document_id: str, column_names: list[str]) -> list[dict]:
+    """
+    Fetch raw data and flatten the selected_data JSON field
+    returned by fn_get_raw_data.
+    """
+    query = text("""
+        SELECT *
+        FROM fn_get_raw_data(
+            CAST(:document_id AS uuid),
+            CAST(:column_names AS jsonb)
+        )
+    """)
+
+    db = SessionLocal()
+
+    try:
+        result = db.execute(
+            query,
+            {
+                "document_id": document_id,
+                "column_names": json.dumps(column_names),
+            },
+        )
+
+        raw_rows = [
+            dict(row)
+            for row in result.mappings().all()
+        ]
+
+        records = []
+
+        for row in raw_rows:
+            selected_data = row.get("selected_data")
+
+            # Handle JSON returned either as a dictionary or string.
+            if isinstance(selected_data, str):
+                selected_data = json.loads(selected_data)
+
+            if not isinstance(selected_data, dict):
+                selected_data = {}
+
+            # Flatten selected_data into the main record.
+            flattened_record = {
+                **selected_data,
+                "id": row.get("id")
+            }
+
+            records.append(flattened_record)
+
+        logger.info(
+            "Fetched %s records for document_id %s",
+            len(records),
+            document_id
+        )
+
+        return records
+
+    except Exception as exc:
+        logger.exception("Error fetching raw data")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Unable to fetch raw data: {str(exc)}",
+        )
+
+    finally:
+        db.close()
+
