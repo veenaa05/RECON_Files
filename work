@@ -1,1 +1,127 @@
 
+def _validate_formula(
+    formula: dict,
+    available_columns: list[str],
+) -> None:
+
+    if not isinstance(formula, dict):
+        raise ValueError("Formula must be a JSON object.")
+
+    # Support both the new chained format and the old single-operation format.
+    if "steps" in formula:
+        steps = formula["steps"]
+    elif "operation" in formula:
+        steps = [formula]
+    else:
+        raise ValueError("Formula must contain steps.")
+
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("Formula steps must be a non-empty list.")
+
+    if len(steps) > 10:
+        raise ValueError("A maximum of 10 formula steps is supported.")
+
+    def check_column(column):
+        if not isinstance(column, str) or column not in available_columns:
+            raise ValueError(f"Unavailable column: {column}")
+
+    for index, step in enumerate(steps):
+
+        if not isinstance(step, dict):
+            raise ValueError(f"Invalid formula step: {index + 1}")
+
+        operation = step.get("operation")
+
+        if operation not in SUPPORTED_OPERATIONS:
+            raise ValueError(f"Unsupported operation: {operation}")
+
+        unary_operations = {
+            "split", "substring", "trim", "upper", "lower", "replace"
+        }
+
+        if operation in unary_operations:
+
+            source = step.get("source")
+            column = step.get("column")
+
+            if source == "$result":
+                if index == 0:
+                    raise ValueError(
+                        "The first step cannot use $result."
+                    )
+            elif column is not None:
+                check_column(column)
+            else:
+                raise ValueError(
+                    f"{operation} requires a column or source='$result'."
+                )
+
+        if operation == "split":
+            if not isinstance(step.get("delimiter"), str):
+                raise ValueError("Split delimiter must be a string.")
+
+            if not isinstance(step.get("index"), int):
+                raise ValueError("Split index must be an integer.")
+
+            if step["index"] < 0:
+                raise ValueError("Split index cannot be negative.")
+
+        elif operation == "substring":
+            start = step.get("start")
+            length = step.get("length")
+
+            if not isinstance(start, int) or start < 0:
+                raise ValueError("Substring start must be non-negative.")
+
+            if length is not None and (
+                not isinstance(length, int) or length < 0
+            ):
+                raise ValueError("Substring length must be non-negative.")
+
+        elif operation == "replace":
+            if not isinstance(step.get("old"), str):
+                raise ValueError("Replace requires a string 'old' value.")
+
+            if not isinstance(step.get("new", ""), str):
+                raise ValueError("Replace 'new' must be a string.")
+
+        elif operation == "concat":
+            columns = step.get("columns")
+
+            if not isinstance(columns, list) or not columns:
+                raise ValueError("Concat requires columns.")
+
+            for column in columns:
+                check_column(column)
+
+            if not isinstance(step.get("separator", ""), str):
+                raise ValueError("Concat separator must be a string.")
+
+        elif operation == "arithmetic":
+            columns = step.get("columns")
+            operator = step.get("operator")
+
+            if not isinstance(columns, list) or len(columns) != 2:
+                raise ValueError(
+                    "Arithmetic requires exactly two columns."
+                )
+
+            for column in columns:
+                check_column(column)
+
+            if operator not in {"+", "-", "*", "/"}:
+                raise ValueError("Unsupported arithmetic operator.")
+
+        elif operation == "date_combine":
+            check_column(step.get("date_column"))
+            check_column(step.get("time_column"))
+
+        # concat, arithmetic and date_combine are initial operations
+        # in this version. Subsequent steps can transform their result.
+        if index > 0 and operation in {
+            "concat", "arithmetic", "date_combine"
+        }:
+            raise ValueError(
+                f"{operation} can only be used as the first step."
+            )
+
