@@ -1,0 +1,22 @@
+fastapi
+uvicorn[standard]
+pandas
+openpyxl
+xlrd
+python-multipart
+sqlalchemy
+psycopg2-binary
+pdfplumber
+rapidfuzz
+httpx
+requests
+matplotlib
+numpy
+python-dotenv
+
+# Security overrides
+msgpack>=1.2.1
+setuptools>=83.0.0
+
+# S3 cloud storage
+boto3
