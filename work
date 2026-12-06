@@ -1,1 +1,906 @@
 
+import json
+import logging
+import math
+import re
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import text
+
+from database import SessionLocal
+from helpers.endpoints import _call_llm_async
+
+
+logger = logging.getLogger(__name__)
+
+# Only these operations can be executed by the backend.
+SUPPORTED_OPERATIONS = {
+    "split",
+    "substring",
+    "concat",
+    "trim",
+    "upper",
+    "lower",
+    "replace",
+    "arithmetic",
+    "date_combine",
+}
+
+
+# ---------------------------------------------------------------------
+# Utility functions
+# ---------------------------------------------------------------------
+
+def _json_safe(value: Any) -> Any:
+    """Convert database values into JSON-serializable values."""
+    if value is None:
+        return None
+
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+
+    if isinstance(value, Decimal):
+        return float(value)
+
+    if isinstance(value, UUID):
+        return str(value)
+
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+
+    return value
+
+
+def _normalize(value: Any) -> str:
+    """Normalize values before comparing expected and actual outputs."""
+    if value is None:
+        return ""
+
+    if isinstance(value, (datetime, date)):
+        return value.isoformat().strip().lower()
+
+    if isinstance(value, Decimal):
+        value = float(value)
+
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return ""
+        return format(value, ".15g").strip().lower()
+
+    return str(value).strip().lower()
+
+
+def _to_number(value: Any) -> float:
+    """Convert a value into a number for arithmetic operations."""
+    if value is None or str(value).strip() == "":
+        return 0.0
+
+    if isinstance(value, (int, float, Decimal)):
+        number = float(value)
+    else:
+        cleaned = re.sub(r"[,\s₹$€£]", "", str(value))
+        cleaned = re.sub(r"^(INR|RS\.?)", "", cleaned, flags=re.IGNORECASE)
+        number = float(cleaned)
+
+    if not math.isfinite(number):
+        raise ValueError(f"Invalid numeric value: {value}")
+
+    return number
+
+
+# ---------------------------------------------------------------------
+# Database: fetch raw transaction data
+# ---------------------------------------------------------------------
+
+def _fetch_raw_data(document_id: str, column_names: list[str]) -> list[dict]:
+    """
+    Fetch raw data and flatten the selected_data JSON field
+    returned by fn_get_raw_data.
+    """
+    query = text("""
+        SELECT *
+        FROM fn_get_raw_data(
+            CAST(:document_id AS uuid),
+            CAST(:column_names AS jsonb)
+        )
+    """)
+
+    db = SessionLocal()
+
+    try: 
+        result = db.execute(
+            query,
+            {
+                "document_id": document_id,
+                "column_names": json.dumps(column_names),
+            },
+        )
+
+        raw_rows = [
+            dict(row)
+            for row in result.mappings().all()
+        ]
+
+        records = []
+
+        for row in raw_rows:
+            selected_data = row.get("selected_data")
+
+            # Handle JSON returned either as a dictionary or string.
+            if isinstance(selected_data, str):
+                selected_data = json.loads(selected_data)
+
+            if not isinstance(selected_data, dict):
+                selected_data = {}
+
+            # Flatten selected_data into the main record.
+            flattened_record = {
+                **selected_data,
+                "id": row.get("id")
+            }
+
+            records.append(flattened_record)
+
+        logger.info(
+            "Fetched %s records for document_id %s",
+            len(records),
+            document_id
+        )
+
+        return records
+
+    except Exception as exc:
+        logger.exception("Error fetching raw data")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Unable to fetch raw data: {str(exc)}",
+        )
+
+    finally:
+        db.close()
+
+# ---------------------------------------------------------------------
+# LLM prompt and response parsing
+# ---------------------------------------------------------------------
+
+
+def _build_formula_prompt(
+    column_names: list[str],
+    sample_records: list[dict],
+    expected_outputs: list[Any],
+) -> str:
+
+    sample_pairs = []
+
+    for index, record in enumerate(sample_records):
+        sample_pairs.append({
+            "input": record,
+            "expected_output": (
+                expected_outputs[index]
+                if index < len(expected_outputs)
+                else None
+            ),
+        })
+
+    prompt = f"""
+You are an expert in Excel formulas, bank reconciliation,
+and transaction data transformations.
+
+Infer a reusable transformation from the supplied records
+and expected outputs.
+
+AVAILABLE COLUMNS:
+{json.dumps(column_names, ensure_ascii=False, default=str)}
+
+SAMPLE INPUTS:
+{json.dumps(sample_pairs, ensure_ascii=False, default=str, indent=2)}
+
+IMPORTANT:
+
+1. Use only the supplied input columns.
+2. Do not invent values or columns.
+3. Infer a deterministic transformation.
+4. You may use MULTIPLE operations in sequence.
+5. The output of one operation can be used as the input
+   of the next operation.
+6. Use "$result" to refer to the output of the previous step.
+7. If the examples do not support a reliable formula,
+   return formula as null.
+8. Never return Python, SQL, eval, or executable code.
+
+SUPPORTED OPERATIONS:
+
+A. split
+{{
+  "operation": "split",
+  "column": "Narration",
+  "delimiter": "/",
+  "index": 2
+}}
+
+B. substring
+{{
+  "operation": "substring",
+  "column": "Reference",
+  "start": 0,
+  "length": 10
+}}
+
+C. trim
+{{
+  "operation": "trim",
+  "source": "$result"
+}}
+
+D. upper
+{{
+  "operation": "upper",
+  "source": "$result"
+}}
+
+E. lower
+{{
+  "operation": "lower",
+  "source": "$result"
+}}
+
+F. replace
+{{
+  "operation": "replace",
+  "source": "$result",
+  "old": "-",
+  "new": ""
+}}
+
+G. concat
+{{
+  "operation": "concat",
+  "columns": ["ColumnA", "ColumnB"],
+  "separator": ""
+}}
+
+H. arithmetic
+{{
+  "operation": "arithmetic",
+  "operator": "+",
+  "columns": ["AmountA", "AmountB"]
+}}
+
+I. date_combine
+{{
+  "operation": "date_combine",
+  "date_column": "TransactionDate",
+  "time_column": "TransactionTime"
+}}
+
+For unary operations (split, substring, trim, upper, lower,
+replace), use either:
+- "column": an original input column for the first operation
+- "source": "$result" to use the previous operation's output
+
+Example of MULTIPLE operations:
+
+{{
+  "steps": [
+    {{
+      "operation": "split",
+      "column": "Narration",
+      "delimiter": "/",
+      "index": 2
+    }},
+    {{
+      "operation": "trim",
+      "source": "$result"
+    }},
+    {{
+      "operation": "upper",
+      "source": "$result"
+    }}
+  ]
+}}
+
+Return ONLY valid JSON in this structure:
+
+{{
+  "formula": {{
+    "steps": [
+      {{
+        "operation": "split",
+        "column": "Narration",
+        "delimiter": "/",
+        "index": 2
+      }},
+      {{
+        "operation": "trim",
+        "source": "$result"
+      }}
+    ]
+  }},
+  "description": "Extracts the third token and removes extra spaces.",
+  "excel_equivalent": "=TRIM(...)",
+  "confidence": "high",
+  "alternative_matches": []
+}}
+
+If no reliable formula can be inferred, return:
+
+{{
+  "formula": null,
+  "description": "Explain why the examples are insufficient.",
+  "excel_equivalent": null,
+  "confidence": "low",
+  "alternative_matches": []
+}}
+"""
+    return prompt
+
+def _parse_llm_response(raw_response: str) -> dict:
+    """Parse JSON returned by the LLM."""
+    if not raw_response:
+        raise ValueError("LLM returned an empty response.")
+
+    cleaned = raw_response.strip()
+
+    cleaned = re.sub(
+        r"^```(?:json)?\s*",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        # Recover JSON if the LLM added text around the JSON object.
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+
+        if start == -1 or end == -1 or end <= start:
+            raise ValueError("LLM response does not contain valid JSON.")
+
+        parsed = json.loads(cleaned[start:end + 1])
+
+    if not isinstance(parsed, dict):
+        raise ValueError("LLM response must be a JSON object.")
+
+    return parsed
+
+
+# ---------------------------------------------------------------------
+# Formula validation
+# ---------------------------------------------------------------------
+
+
+def _validate_formula(
+    formula: dict,
+    available_columns: list[str],
+) -> None:
+
+    if not isinstance(formula, dict):
+        raise ValueError("Formula must be a JSON object.")
+
+    # Support both the new chained format and the old single-operation format.
+    if "steps" in formula:
+        steps = formula["steps"]
+    elif "operation" in formula:
+        steps = [formula]
+    else:
+        raise ValueError("Formula must contain steps.")
+
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("Formula steps must be a non-empty list.")
+
+    if len(steps) > 10:
+        raise ValueError("A maximum of 10 formula steps is supported.")
+
+    def check_column(column):
+        if not isinstance(column, str) or column not in available_columns:
+            raise ValueError(f"Unavailable column: {column}")
+
+    for index, step in enumerate(steps):
+
+        if not isinstance(step, dict):
+            raise ValueError(f"Invalid formula step: {index + 1}")
+
+        operation = step.get("operation")
+
+        if operation not in SUPPORTED_OPERATIONS:
+            raise ValueError(f"Unsupported operation: {operation}")
+
+        unary_operations = {
+            "split", "substring", "trim", "upper", "lower", "replace"
+        }
+
+        if operation in unary_operations:
+
+            source = step.get("source")
+            column = step.get("column")
+
+            if source == "$result":
+                if index == 0:
+                    raise ValueError(
+                        "The first step cannot use $result."
+                    )
+            elif column is not None:
+                check_column(column)
+            else:
+                raise ValueError(
+                    f"{operation} requires a column or source='$result'."
+                )
+
+        if operation == "split":
+            if not isinstance(step.get("delimiter"), str):
+                raise ValueError("Split delimiter must be a string.")
+
+            if not isinstance(step.get("index"), int):
+                raise ValueError("Split index must be an integer.")
+
+            if step["index"] < 0:
+                raise ValueError("Split index cannot be negative.")
+
+        elif operation == "substring":
+            start = step.get("start")
+            length = step.get("length")
+
+            if not isinstance(start, int) or start < 0:
+                raise ValueError("Substring start must be non-negative.")
+
+            if length is not None and (
+                not isinstance(length, int) or length < 0
+            ):
+                raise ValueError("Substring length must be non-negative.")
+
+        elif operation == "replace":
+            if not isinstance(step.get("old"), str):
+                raise ValueError("Replace requires a string 'old' value.")
+
+            if not isinstance(step.get("new", ""), str):
+                raise ValueError("Replace 'new' must be a string.")
+
+        elif operation == "concat":
+            columns = step.get("columns")
+
+            if not isinstance(columns, list) or not columns:
+                raise ValueError("Concat requires columns.")
+
+            for column in columns:
+                check_column(column)
+
+            if not isinstance(step.get("separator", ""), str):
+                raise ValueError("Concat separator must be a string.")
+
+        elif operation == "arithmetic":
+            columns = step.get("columns")
+            operator = step.get("operator")
+
+            if not isinstance(columns, list) or len(columns) != 2:
+                raise ValueError(
+                    "Arithmetic requires exactly two columns."
+                )
+
+            for column in columns:
+                check_column(column)
+
+            if operator not in {"+", "-", "*", "/"}:
+                raise ValueError("Unsupported arithmetic operator.")
+
+        elif operation == "date_combine":
+            check_column(step.get("date_column"))
+            check_column(step.get("time_column"))
+
+        # concat, arithmetic and date_combine are initial operations
+        # in this version. Subsequent steps can transform their result.
+        if index > 0 and operation in {
+            "concat", "arithmetic", "date_combine"
+        }:
+            raise ValueError(
+                f"{operation} can only be used as the first step."
+            )
+
+# ---------------------------------------------------------------------
+# Formula execution
+# ---------------------------------------------------------------------
+
+def _apply_formula(formula: dict, record: dict) -> Any:
+
+    if "steps" in formula:
+        steps = formula["steps"]
+    else:
+        steps = [formula]
+
+    result = None
+
+    for index, step in enumerate(steps):
+
+        operation = step["operation"]
+
+        if operation in {
+            "split", "substring", "trim",
+            "upper", "lower", "replace"
+        }:
+
+            if step.get("source") == "$result":
+                value = result
+            else:
+                value = record.get(step.get("column"))
+
+            if value is None:
+                result = None
+                continue
+
+            value = str(value)
+
+            if operation == "split":
+                parts = value.split(step["delimiter"])
+                position = step["index"]
+                result = (
+                    parts[position].strip()
+                    if position < len(parts)
+                    else None
+                )
+
+            elif operation == "substring":
+                start = step["start"]
+                length = step.get("length")
+
+                result = (
+                    value[start:]
+                    if length is None
+                    else value[start:start + length]
+                )
+
+            elif operation == "trim":
+                result = value.strip()
+
+            elif operation == "upper":
+                result = value.upper()
+
+            elif operation == "lower":
+                result = value.lower()
+
+            elif operation == "replace":
+                result = value.replace(
+                    step["old"],
+                    step.get("new", ""),
+                )
+
+        elif operation == "concat":
+
+            values = [
+                "" if record.get(column) is None
+                else str(record.get(column))
+                for column in step["columns"]
+            ]
+
+            result = step.get("separator", "").join(values)
+
+        elif operation == "arithmetic":
+
+            first = _to_number(record.get(step["columns"][0]))
+            second = _to_number(record.get(step["columns"][1]))
+
+            operator = step["operator"]
+
+            if operator == "+":
+                result = first + second
+            elif operator == "-":
+                result = first - second
+            elif operator == "*":
+                result = first * second
+            elif operator == "/":
+                if second == 0:
+                    raise ZeroDivisionError("Division by zero.")
+                result = first / second
+
+        elif operation == "date_combine":
+
+            date_value = record.get(step["date_column"])
+            time_value = record.get(step["time_column"])
+
+            if date_value is None and time_value is None:
+                result = None
+            else:
+                result = (
+                    f"{str(date_value or '').strip()} "
+                    f"{str(time_value or '').strip()}"
+                ).strip()
+
+        else:
+            raise ValueError(f"Unsupported operation: {operation}")
+
+    return result
+# ---------------------------------------------------------------------
+# Examples and verification
+# ---------------------------------------------------------------------
+
+def _build_examples(
+    formula: dict,
+    records: list[dict],
+    expected_outputs: list[Any],
+    limit: int = 5,
+) -> list[dict]:
+    """Build input/output examples for the API response."""
+
+    examples = []
+
+    for index, record in enumerate(records[:limit]):
+        try:
+            actual_output = _apply_formula(formula, record)
+            execution_error = None
+        except Exception as exc:
+            actual_output = None
+            execution_error = str(exc)
+
+        expected_output = (
+            expected_outputs[index]
+            if index < len(expected_outputs)
+            else None
+        )
+
+        examples.append({
+            "input": _json_safe(record),
+            "expected_output": _json_safe(expected_output),
+            "inferred_output": _json_safe(actual_output),
+            "matches_expected": (
+                _normalize(actual_output) == _normalize(expected_output)
+                if index < len(expected_outputs)
+                else None
+            ),
+            "error": execution_error,
+        })
+
+    return examples
+
+
+def _verify_formula(
+    formula: dict,
+    records: list[dict],
+    expected_outputs: list[Any],
+) -> dict:
+    """
+    Execute the formula against all fetched records.
+
+    Compare outputs only where expected outputs are available.
+    """
+
+    execution_success_count = 0
+    execution_error_count = 0
+    matched_count = 0
+    compared_count = 0
+    errors = []
+
+    for index, record in enumerate(records):
+        try:
+            actual_output = _apply_formula(formula, record)
+            execution_success_count += 1
+
+        except Exception as exc:
+            execution_error_count += 1
+            actual_output = None
+
+            if len(errors) < 10:
+                errors.append({
+                    "row_number": index + 1,
+                    "error": str(exc),
+                })
+
+        if index < len(expected_outputs):
+            compared_count += 1
+
+            if _normalize(actual_output) == _normalize(expected_outputs[index]):
+                matched_count += 1
+
+    accuracy = (
+        round((matched_count / compared_count) * 100, 2)
+        if compared_count
+        else None
+    )
+
+    return {
+        "total_rows": len(records),
+        "execution_success_count": execution_success_count,
+        "execution_error_count": execution_error_count,
+        "matched_count": matched_count,
+        "compared_count": compared_count,
+        "match_percentage": accuracy,
+        "comparison_note": (
+            "Only rows with supplied expected outputs are included "
+            "in the match count. Formula execution is attempted on all rows."
+        ),
+        "errors": errors,
+    }
+
+
+# ---------------------------------------------------------------------
+# Main Formula Inference service
+# ---------------------------------------------------------------------
+
+async def infer_formula(
+    document_id: str,
+    column_names: list[str],
+    expected_outputs: list[Any],
+) -> dict:
+    """
+    Main service called by the Formula Inference API.
+    """
+
+    # 1. Validate request.
+    if not document_id:
+        raise HTTPException(
+            status_code=400,
+            detail="document_id is required.",
+        )
+
+    try:
+        UUID(str(document_id))
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=400,
+            detail="document_id must be a valid UUID.",
+        )
+
+    if not isinstance(column_names, list) or not column_names:
+        raise HTTPException(
+            status_code=400,
+            detail="column_names must be a non-empty list.",
+        )
+
+    if not all(isinstance(col, str) and col.strip() for col in column_names):
+        raise HTTPException(
+            status_code=400,
+            detail="Every column name must be a non-empty string.",
+        )
+
+    column_names = list(dict.fromkeys(
+        col.strip() for col in column_names
+    ))
+
+    if not isinstance(expected_outputs, list) or not expected_outputs:
+        raise HTTPException(
+            status_code=400,
+            detail="expected_outputs must be a non-empty list.",
+        )
+
+    if len(expected_outputs) > 5:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide expected outputs for a maximum of 5 sample rows.",
+        )
+
+    # 2. Fetch raw data.
+    records = _fetch_raw_data(document_id, column_names)
+    print(f"Fetched {len(records)} records for document_id {document_id} and columns {column_names}")
+    print(records)
+    if not records:
+        raise HTTPException(
+            status_code=404,
+            detail="No raw transaction data found for this document.",
+        )
+
+    # 3. Confirm requested columns are available.
+    available_columns = list(records[0].keys())
+
+    missing_columns = [
+        col for col in column_names
+        if col not in available_columns
+    ]
+
+    if missing_columns:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": "Some requested columns were not returned by the database function.",
+                "missing_columns": missing_columns,
+                "available_columns": available_columns,
+            },
+        )
+
+    # Expected outputs correspond to the first rows returned,
+    # in the same order as the database function result.
+    sample_records = records[:5]
+
+    if len(expected_outputs) > len(sample_records):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "There are more expected outputs than available sample records."
+            ),
+        )
+
+    # 4. Send sample records to the existing LLM.
+    prompt = _build_formula_prompt(
+        column_names=column_names,
+        sample_records=sample_records,
+        expected_outputs=expected_outputs,
+    )
+
+    raw_response = await _call_llm_async(prompt)
+
+    if not raw_response:
+        raise HTTPException(
+            status_code=502,
+            detail="Formula inference LLM did not return a response.",
+        )
+
+    # 5. Parse LLM response.
+    try:
+        llm_result = _parse_llm_response(raw_response)
+    except Exception as exc:
+        logger.exception("Unable to parse formula inference response")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Invalid response from formula inference LLM: {str(exc)}",
+        )
+
+    formula = llm_result.get("formula")
+
+    if formula is None:
+        return {
+            "status": "unable_to_infer",
+            "message": llm_result.get(
+                "description",
+                "The supplied examples were insufficient to infer a formula.",
+            ),
+            "formula": None,
+            "excel_equivalent": None,
+            "examples": [],
+            "match_count": 0,
+            "total_expected_samples": len(expected_outputs),
+            "alternative_matches": llm_result.get("alternative_matches", []),
+        }
+
+    # 6. Validate formula before executing it.
+    try:
+        _validate_formula(formula, available_columns)
+    except Exception as exc:
+        logger.exception("Invalid formula received from LLM")
+        raise HTTPException(
+            status_code=422,
+            detail=f"The inferred formula is not supported: {str(exc)}",
+        )
+
+    # 7. Execute and verify formula.
+    verification = _verify_formula(
+        formula=formula,
+        records=records,
+        expected_outputs=expected_outputs,
+    )
+
+    # 8. Prepare examples for the UI.
+    examples = _build_examples(
+        formula=formula,
+        records=sample_records,
+        expected_outputs=expected_outputs,
+        limit=5,
+    )
+
+    # 9. Return API response.
+    return {
+        "status": "success",
+        "document_id": document_id,
+        "column_names": column_names,
+        "inferred_formula": formula,
+        "description": llm_result.get("description"),
+        "excel_equivalent": llm_result.get("excel_equivalent"),
+        "confidence": llm_result.get("confidence"),
+        "examples": examples,
+        "match_count": verification["matched_count"],
+        "total_expected_samples": verification["compared_count"],
+        "match_percentage": verification["match_percentage"],
+        "verification": verification,
+        "alternative_matches": llm_result.get(
+            "alternative_matches",
+            [],
+        ),
+    }
