@@ -1,11 +1,106 @@
 {
+  "status": "success",
   "document_id": "2ffe70f9-bebd-4282-a608-49da9cb18f17",
-  "column_names": ["Date", "Time"],
-  "expected_outputs": [
-    "2026-08-16 17:51:05",
-    "2026-08-28 21:21:39",
-    "2026-08-18 21:19:03",
-    "2026-08-10 14:50:29",
-    "2026-08-01 09:06:34"
-  ]
+  "column_names": [
+    "Date",
+    "Time"
+  ],
+  "formula": {
+    "steps": [
+      {
+        "operation": "date_combine",
+        "date_column": "Date",
+        "time_column": "Time"
+      }
+    ]
+  },
+  "inferred_formula": {
+    "steps": [
+      {
+        "operation": "date_combine",
+        "date_column": "Date",
+        "time_column": "Time"
+      }
+    ]
+  },
+  "description": "Combine 'Date' and 'Time'.",
+  "excel_equivalent": "=TEXT(A2,\"yyyy-mm-dd\")&\" \"&TEXT(B2,\"hh:mm:ss\")",
+  "confidence": "high",
+  "examples": [
+    {
+      "row_number": 1,
+      "input": {
+        "Date": "2026-08-16",
+        "Time": "17:51:05",
+        "id": 8892624
+      },
+      "expected_output": "2026-08-16 17:51:05",
+      "inferred_output": "2026-08-16 17:51:05",
+      "matches_expected": true,
+      "error": null
+    },
+    {
+      "row_number": 2,
+      "input": {
+        "Date": "2026-08-28",
+        "Time": "21:21:39",
+        "id": 8892625
+      },
+      "expected_output": "2026-08-28 21:21:39",
+      "inferred_output": "2026-08-28 21:21:39",
+      "matches_expected": true,
+      "error": null
+    },
+    {
+      "row_number": 3,
+      "input": {
+        "Date": "2026-08-18",
+        "Time": "21:19:03",
+        "id": 8892626
+      },
+      "expected_output": "2026-08-18 21:19:03",
+      "inferred_output": "2026-08-18 21:19:03",
+      "matches_expected": true,
+      "error": null
+    },
+    {
+      "row_number": 4,
+      "input": {
+        "Date": "2026-08-10",
+        "Time": "14:50:29",
+        "id": 8892627
+      },
+      "expected_output": "2026-08-10 14:50:29",
+      "inferred_output": "2026-08-10 14:50:29",
+      "matches_expected": true,
+      "error": null
+    },
+    {
+      "row_number": 5,
+      "input": {
+        "Date": "2026-08-01",
+        "Time": "09:06:34",
+        "id": 8892628
+      },
+      "expected_output": "2026-08-01 09:06:34",
+      "inferred_output": "2026-08-01 09:06:34",
+      "matches_expected": true,
+      "error": null
+    }
+  ],
+  "match_count": 5,
+  "total_expected_samples": 5,
+  "match_percentage": 100.0,
+  "verification": {
+    "total_rows": 5,
+    "execution_success_count": 5,
+    "execution_error_count": 0,
+    "matched_count": 5,
+    "compared_count": 5,
+    "match_percentage": 100.0,
+    "comparison_note": "The formula was executed against the first five fetched records. Expected-output matching is counted only for rows with supplied expected outputs.",
+    "errors": []
+  },
+  "alternative_matches": [],
+  "inference_method": "automatic_pattern_detection"
 }
