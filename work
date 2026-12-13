@@ -1,1 +1,15 @@
+Hi Ma’am,
 
+While working on the Formula Inference API, I came across a scenario that I wanted to clarify.
+
+Currently, the API fetches the first five records from the database based on the document ID and selected column names, and uses these records along with the expected outputs to infer and validate the formula.
+
+In the Date and Time test case, two of the expected dates provided in the payload (17th August and 30th August) are not present in the five records fetched from the database.
+
+I verified the API using expected outputs corresponding to the fetched records, and the Date + Time formula was inferred successfully with a 100% match.
+
+Could you please clarify how this scenario should be handled? Should the API consider only the first five fetched records for formula inference, or should it search across the entire document when the expected outputs do not match those records?
+
+I would like to confirm the expected behaviour before making changes to the existing inference logic.
+
+Thanks and regards,
