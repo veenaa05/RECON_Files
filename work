@@ -1,10 +1,82 @@
 {
+  "status": "unable_to_infer",
+  "message": "The expected outputs do not correspond to any deterministic formula applied to the Date and Time columns of the same row. Row 1's input (2026-08-16, 17:51:05) maps to output '2026-08-01 09:06:34', which is actually row 5's input values. No self-consistent row-level transformation (date_combine, arithmetic offset, lookup within the same row, etc.) using only the Date and Time columns can reproduce all expected outputs. The data likely represents a cross-row or external relationship that cannot be captured by a single reusable deterministic formula.",
   "document_id": "2ffe70f9-bebd-4282-a608-49da9cb18f17",
-  "column_names": ["Date", "Time"],
-  "expected_outputs": [
-    "2026-08-01 09:06:34",
-    "2026-08-30 18:28:53",
-    "2026-08-17 10:25:14",
-    "2026-08-18 13:04:27"
-  ]
+  "column_names": [
+    "Date",
+    "Time"
+  ],
+  "formula": null,
+  "inferred_formula": null,
+  "description": "The expected outputs do not correspond to any deterministic formula applied to the Date and Time columns of the same row. Row 1's input (2026-08-16, 17:51:05) maps to output '2026-08-01 09:06:34', which is actually row 5's input values. No self-consistent row-level transformation (date_combine, arithmetic offset, lookup within the same row, etc.) using only the Date and Time columns can reproduce all expected outputs. The data likely represents a cross-row or external relationship that cannot be captured by a single reusable deterministic formula.",
+  "excel_equivalent": null,
+  "confidence": "low",
+  "examples": [
+    {
+      "row_number": 1,
+      "input": {
+        "Date": "2026-08-16",
+        "Time": "17:51:05",
+        "id": 8892624
+      },
+      "expected_output": "2026-08-01 09:06:34",
+      "inferred_output": null,
+      "matches_expected": null,
+      "error": null
+    },
+    {
+      "row_number": 2,
+      "input": {
+        "Date": "2026-08-28",
+        "Time": "21:21:39",
+        "id": 8892625
+      },
+      "expected_output": "2026-08-30 18:28:53",
+      "inferred_output": null,
+      "matches_expected": null,
+      "error": null
+    },
+    {
+      "row_number": 3,
+      "input": {
+        "Date": "2026-08-18",
+        "Time": "21:19:03",
+        "id": 8892626
+      },
+      "expected_output": "2026-08-17 10:25:14",
+      "inferred_output": null,
+      "matches_expected": null,
+      "error": null
+    },
+    {
+      "row_number": 4,
+      "input": {
+        "Date": "2026-08-10",
+        "Time": "14:50:29",
+        "id": 8892627
+      },
+      "expected_output": "2026-08-18 13:04:27",
+      "inferred_output": null,
+      "matches_expected": null,
+      "error": null
+    },
+    {
+      "row_number": 5,
+      "input": {
+        "Date": "2026-08-01",
+        "Time": "09:06:34",
+        "id": 8892628
+      },
+      "expected_output": null,
+      "inferred_output": null,
+      "matches_expected": null,
+      "error": null
+    }
+  ],
+  "match_count": 0,
+  "total_expected_samples": 4,
+  "match_percentage": 0,
+  "verification": null,
+  "alternative_matches": [],
+  "inference_method": "llm"
 }
