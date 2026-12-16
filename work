@@ -1,1 +1,81 @@
 
+def _fetch_raw_data(
+    document_id: str,
+    column_names: list[str],
+) -> list[dict]:
+
+    query = text("""
+        SELECT *
+        FROM fn_get_raw_data(
+            CAST(:document_id AS uuid),
+            CAST(:column_names AS jsonb)
+        )
+        LIMIT 5
+    """)
+
+    db = SessionLocal()
+
+    try:
+        result = db.execute(
+            query,
+            {
+                "document_id": document_id,
+                "column_names": json.dumps(column_names),
+            },
+        )
+
+        raw_rows = [
+            dict(row)
+            for row in result.mappings().all()
+        ]
+
+        records = []
+
+        for row in raw_rows:
+            selected_data = row.get("selected_data")
+
+            if isinstance(selected_data, str):
+                selected_data = json.loads(selected_data)
+
+            if not isinstance(selected_data, dict):
+                selected_data = {}
+
+            records.append({
+                **selected_data,
+                "id": row.get("id"),
+            })
+
+        # Print actual fetched records
+        print("\n========== FETCHED RECORDS ==========")
+
+        for index, record in enumerate(records, start=1):
+            print(f"Record {index}: {record}")
+
+            logger.info(
+                "Record %s: %s",
+                index,
+                json.dumps(record, ensure_ascii=False, default=str),
+            )
+
+        print(f"Total fetched records: {len(records)}")
+        print("=====================================\n")
+
+        logger.info(
+            "Fetched %s records for document %s",
+            len(records),
+            document_id,
+        )
+
+        return records
+
+    except Exception as exc:
+        logger.exception("Error fetching raw transaction data")
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Unable to fetch raw data: {str(exc)}",
+        )
+
+    finally:
+        db.close()
+
