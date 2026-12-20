@@ -1,0 +1,70 @@
+Concatenate
+ConcatenateSubstring
+DebitCredit
+DebitCredit1
+LeftSubstring
+RightSubstring
+String
+ExtractSpecific
+ExtractSpecificWithSpace
+GL DebitCredit(DR/CR)
+GL Debit(-)
+GL Credit(+)
+ExtractSpecific_Left_WithoutSpace
+ExtractSpecific_Left_WithSpace
+LeftRightConcatenateSubstring
+IF Condition
+Like Condition
+Convert Positive(+)
+Convert Negative(-)
+Translate
+Replace
+Ext_Specific_Numeric
+ExtractNumberOnly
+ExtractCharacterOnly
+Replace_With_Condition
+Subtract_Text
+RightSubstring_WithSpace
+Left_Search_left
+Right_Search_Right
+Right_Search_Leftpickwithspace
+Left_Search_rightpickwithspace
+2_Col_Add
+3_4_TimeConversion
+OutletWithCheckUpdate
+CardAccountNumber
+ReverseSign
+Modified_Guest_Name
+Modified_DateTime
+Extract_No_After_Special_Char
+Extract_DateTime
+2_Col_Multiply
+2_Col_Division
+2_Col_Division_Percentage
+ForexCurrency
+Modified_Amount
+OutletPrefixZero
+ExtractSpecific_Left_date
+ExtractSpecific_Left_date
+ExtractSpecific_Left_datetime
+AddYear
+DebitCredit_CC
+multiplypercentage
+dividepercentage
+GetAmountFromCurreny
+RightSubstring_Trim
+Default_Value
+Parsedate
+Modified_DateTime1
+Multiple_Add
+Modified_Transaction_Date
+Removeapostrophe
+Default_Value_static
+Guest_Last_Name
+Guest_First_Name
+Sqaure_bracket_value
+Concatenateforcsv
+ExtractAmountFromString
+Multiple_subtract
+Division
+Extract_No_After_Special_Char_UnderScore
